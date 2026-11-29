@@ -1,0 +1,26 @@
+# The Simulator's check of the low-battery warning: this repo's app, plus a UI test that launches it with
+# -demo YES -batteryScript, answers the notification prompt and reads the driver's reports. Run scripts/battery-check.sh.
+name: BatteryCheck
+include:
+  - path: ../../project.yml
+    relativePaths: true
+targets:
+  BatteryCheckUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [BatteryCheckUITests.swift]
+    dependencies:
+      - target: WhoopSync
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).batterycheck
+        TEST_TARGET_NAME: WhoopSync
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  BatteryCheck:
+    build:
+      targets:
+        WhoopSync: all
+        BatteryCheckUITests: [test]
+    test:
+      targets: [BatteryCheckUITests]

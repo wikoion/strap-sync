@@ -38,7 +38,8 @@ your ECGs, plus a log.
   and downloads every 15 minutes, so gaps fill in when the phone comes back in range.
 - **ECG** on a WHOOP MG: a guided 30-second recording, kept in the app and shown as a trace. Uncalibrated,
   with no rhythm analysis: not a diagnosis.
-- **Battery and skin temperature**, shown in the app.
+- **Battery and skin temperature**, shown in the app, with a notification to charge the strap when its battery
+  drops below 15%.
 
 ### Written to Apple Health
 
@@ -91,6 +92,8 @@ Details: [`docs/SLEEP_STAGES.md`](docs/SLEEP_STAGES.md).
   whenever the phone is unlocked, and whole once you're up.
 - While the phone is locked, Apple Health can't be written to. Samples wait in a local outbox and go in once
   it's unlocked, with a background refresh as a fallback.
+- When the strap's battery reads below 15%, a notification says to charge it: once, until it reads 15% or more
+  again.
 - If no download completes for 3 hours, a notification says syncing has stopped. Force-quitting the app stops
   iOS relaunching it until it's opened again.
 

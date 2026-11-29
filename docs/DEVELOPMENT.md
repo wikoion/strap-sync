@@ -13,6 +13,7 @@ cd Packages/SyncCore && swift test  # protocol, aggregation and sleep-stage test
 STRAPSYNC_DRYRUN_DIR=<copied logs> swift test --filter ZoneDryRunTests  # (in Packages/SyncCore) time zones from the logs, writes nothing
 STRAPSYNC_DRYRUN_DB=<copied sync.sqlite> swift test --filter NightDryRunTests  # (in Packages/SyncCore) the nights a copy of the phone's database gives, locked and unlocked; writes nothing
 scripts/zone-check.sh               # the zone redo against Apple Health, in a new Simulator (deleted afterwards)
+scripts/battery-check.sh            # the low-battery warning with controlled readings, in new Simulators (deleted afterwards)
 scripts/testflight.sh               # archive a Release build and upload it to TestFlight
 ```
 
@@ -48,6 +49,10 @@ xcodebuild -project WhoopSync.xcodeproj -scheme WhoopSync -destination 'generic/
 xcrun simctl install booted build/DerivedData/Build/Products/Debug-iphonesimulator/WhoopSync.app
 xcrun simctl launch booted dev.local.WhoopSync -demo YES
 ```
+
+Adding `-batteryScript "14 14 reconnect 15 14 report"` plays those battery readings (and link drops, downloads
+and reports) through the app's strap-event handler instead of the demo's 76%, to check the low-battery warning;
+`App/WhoopSync/Support/BatteryCheck.swift` lists the steps, and `scripts/battery-check.sh` runs the whole check.
 
 In Xcode, add `-demo YES` under the scheme's Run → Arguments. `dev.local.WhoopSync` is the default bundle ID
 from `Config/Base.xcconfig`; use your own if `Config/Local.xcconfig` sets one.
