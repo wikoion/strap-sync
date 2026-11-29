@@ -1,13 +1,28 @@
 import SwiftUI
+import UserNotifications
 
-/// Logs how the app started and stopped, to explain gaps in syncing.
-final class AppDelegate: NSObject, UIApplicationDelegate {
+/// Logs how the app started and stopped, to explain gaps in syncing, and shows the low-battery warning while the
+/// app is open.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let reason = launchOptions?[.bluetoothCentrals] != nil ? "by iOS for the strap"
             : application.applicationState == .background ? "in the background" : "by opening it"
         Log.shared("App launched \(reason)")
+        // Set before launch finishes, so a notification arriving now finds it.
+        UNUserNotificationCenter.current().delegate = self
         return true
+    }
+
+    /// The low-battery warning is shown even with the app open: the strap may be read while you're looking at it.
+    /// Every other notification (the stale-sync notice) stays as it was, not shown in the foreground.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        guard notification.request.identifier == AppModel.lowBatteryNoticeId else { return completionHandler([]) }
+        #if DEBUG
+        BatteryCheck.countPresented()
+        #endif
+        completionHandler([.banner, .list, .sound])
     }
 
     func applicationWillTerminate(_ application: UIApplication) { Log.shared("App terminating") }
@@ -63,5 +78,16 @@ struct WhoopSyncApp: App {
             .environmentObject(model)
             .environmentObject(model.health)
             .environmentObject(Log.shared)
+            #if DEBUG
+            .overlay(alignment: .bottom) {
+                if let report = model.batteryCheckReport {
+                    Text(report)
+                        .font(.caption2.monospaced())
+                        .padding(6)
+                        .background(.thinMaterial)
+                        .accessibilityIdentifier("batteryCheckResult")
+                }
+            }
+            #endif
     }
 }

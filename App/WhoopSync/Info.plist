@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Strap Sync connects to your WHOOP strap over Bluetooth to read its heart rate.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Strap Sync saves your strap's heart rate and heart rate variability to Apple Health. It does not read your Health data.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Strap Sync writes your strap's heart rate and heart rate variability to Apple Health.</string>
 	<key>SharedKeychainGroup</key>

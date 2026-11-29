@@ -50,7 +50,8 @@ final class StrapLink: NSObject {
         case pairing(PairingState)
         case found([FoundStrap])
         case liveHR(HeartRateMeasurement, at: Int)
-        case battery(Int)
+        /// The first byte of `2A19`, unchecked, and the strap it came from.
+        case battery(Int, strap: UUID)
         case info(DeviceInfo)
         case clockOffset(Int)
         case historyStarted
@@ -131,6 +132,8 @@ final class StrapLink: NSObject {
     }
 
     var hasStrap: Bool { savedId != nil }
+    /// The strap chosen in the app, which only its own readings stand for.
+    var selectedId: UUID? { savedId }
     var isBonded: Bool { bonded }
     var isDownloading: Bool { downloading }
 
@@ -374,6 +377,9 @@ final class StrapLink: NSObject {
         for s in p.services ?? [] {
             for c in s.characteristics ?? [] {
                 if (c.uuid == hrChar || c.uuid == batteryChar) && !c.isNotifying { p.setNotifyValue(true, for: c) }
+                // A 5.0 / MG rejects the battery read made at discovery until it's bonded (#490), so read it again:
+                // the notification only comes when the level changes.
+                if c.uuid == batteryChar { p.readValue(for: c) }
                 if disFields[c.uuid] != nil { p.readValue(for: c) }
             }
         }
@@ -658,7 +664,7 @@ extension StrapLink: CBPeripheralDelegate {
             // History cadence rides the live stream, which keeps waking the app in the background.
             if bonded, handshakeDone, !downloading { requestHistoryIfDue(reason: "every \(Int(historyEvery / 60)) min", interval: historyEvery) }
         } else if c.uuid == batteryChar, let level = bytes.first {
-            onEvent(.battery(Int(level)))
+            onEvent(.battery(Int(level), strap: p.identifier))
         } else if let field = disFields[c.uuid] {
             let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .controlCharacters.union(.whitespaces))
             guard info[keyPath: field] != text else { return }

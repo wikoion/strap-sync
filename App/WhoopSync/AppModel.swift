@@ -46,6 +46,10 @@ final class AppModel: ObservableObject {
         }
     }()
     @Published private(set) var storeError: String?
+    #if DEBUG
+    /// The Simulator battery driver's reports (BatteryCheck.swift).
+    @Published private(set) var batteryCheckReport: String?
+    #endif
 
     enum EcgPhase: Equatable {
         case idle, starting, recording, saving
@@ -88,6 +92,7 @@ final class AppModel: ObservableObject {
     /// Nights weren't worked out because a batch was being saved to Health (processNights).
     private var nightsWaiting = false
     private var stats = DownloadStats()
+    private var batteryWarning = BatteryWarning()
 
     /// What one history download brought in, logged when it finishes so the strap's fields can be checked.
     private struct DownloadStats {
@@ -187,6 +192,7 @@ final class AppModel: ObservableObject {
         switch event {
         case .state(let s):
             link = s
+            if s != .connected { batteryWarning.disconnected() }
             if s != .connected, [.starting, .recording].contains(ecgPhase) {
                 finishEcg(stop: false, failure: "The strap disconnected during the recording.")
             }
@@ -197,7 +203,7 @@ final class AppModel: ObservableObject {
         case .pairing(let p): pairing = p
         case .found(let f): found = f
         case .info(let i): info = i
-        case .battery(let b): battery = b
+        case .battery(let level, let id): batteryReading(level, strap: id)
         case .clockOffset(let o): clockOffset = o
         case .historyStarted:
             recordZone("history download")
@@ -718,8 +724,19 @@ final class AppModel: ObservableObject {
         strap.requestHistoryIfDue(reason: "app opened", interval: 60)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.staleNoticeId])
         if strap.isBonded {
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+                guard granted else { return }
+                Task { @MainActor in self?.notificationsAllowed() }
+            }
         }
+        #if DEBUG
+        if batteryCheckReport != nil {
+            Task {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await reportBatteryCheck()
+            }
+        }
+        #endif
     }
 
     // MARK: - Stopped-syncing notice
@@ -729,12 +746,90 @@ final class AppModel: ObservableObject {
     /// A notice 3 hours out, pushed back by every completed download. While syncing runs it never
     /// fires; if iOS stops the app (or it's swiped away, after which iOS won't relaunch it for
     /// Bluetooth), it does, so the gap gets noticed.
-    private func scheduleStaleNotice() {
+    private func scheduleStaleNotice(after delay: TimeInterval = 3 * 3600) {
         let content = UNMutableNotificationContent()
         content.title = "Strap Sync stopped syncing"
         content.body = "No new WHOOP data since \(Date().formatted(date: .omitted, time: .shortened)). If the strap is nearby, open Strap Sync to restart it."
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 3 * 3600, repeats: false)
+        #if DEBUG
+        content.userInfo = ["scheduledAt": Date().timeIntervalSince1970]  // for BatteryCheck's report
+        #endif
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Self.staleNoticeId, content: content, trigger: trigger))
+    }
+
+    // MARK: - Low battery warning
+
+    nonisolated static let lowBatteryNoticeId = "low-battery"
+    private static let batteryWarnedKey = "lowBatteryWarned"
+
+    /// The straps warned about in their current low-battery episode (BatteryWarning). Kept per strap, so reconnecting
+    /// or relaunching while it's still low doesn't warn again; only a reading of 15% or more clears it.
+    private var batteryWarned: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.batteryWarnedKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.batteryWarnedKey) }
+    }
+
+    private func isWarned(_ id: UUID) -> Bool { batteryWarned.contains(id.uuidString) }
+
+    private func batteryReading(_ level: Int, strap id: UUID) {
+        guard id == strap.selectedId else { return log("Battery: ignored \(level)% from a strap that isn't the chosen one") }
+        guard BatteryWarning.isValid(level) else { return log("Battery: ignored a reading of \(level), not a percentage") }
+        battery = level
+        apply(batteryWarning.reading(level, strap: id, warned: isWarned(id)))
+    }
+
+    /// Notification permission is on (the prompt was answered, or it was on already): the current connection's
+    /// latest low reading may not have been warned about yet.
+    private func notificationsAllowed() {
+        apply(batteryWarning.permissionGranted(selected: strap.selectedId) { isWarned($0) })
+    }
+
+    private func apply(_ action: BatteryWarning.Action) {
+        switch action {
+        case .none:
+            break
+        case .recovered(let id):
+            batteryWarned.remove(id.uuidString)
+            log("Battery: \(battery.map { "\($0)%" } ?? "charged"); the next drop below \(BatteryWarning.threshold)% warns again")
+        case .warn(let attempt):
+            Task { await warnLowBattery(attempt) }
+        }
+    }
+
+    /// An immediate local notification, of its own (AppDelegate shows it in the foreground too). Once iOS has said
+    /// whether notifications are on, the attempt is checked again (the strap may have been charged or changed in the
+    /// meantime) before it's submitted. Once iOS takes it, the strap it was for is recorded as warned unless that strap
+    /// has been charged since, even if another strap has been chosen.
+    private func warnLowBattery(_ attempt: BatteryWarning.Attempt) async {
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        guard batteryWarning.isCurrent(attempt, selected: strap.selectedId) else {
+            _ = batteryWarning.finished(attempt, accepted: false)
+            return
+        }
+        guard [.authorized, .provisional, .ephemeral].contains(status) else {
+            _ = batteryWarning.finished(attempt, accepted: false)
+            // Permission granted while iOS was answering: ask again.
+            if batteryWarning.retryAfterGrant(for: attempt.strap) { return notificationsAllowed() }
+            return log("Battery: \(attempt.level)%, below \(BatteryWarning.threshold)%; notifications are off, so no warning")
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "Charge your WHOOP strap"
+        content.body = "Its battery is at \(attempt.level)%. Charge it soon so it keeps recording."
+        content.sound = .default
+        var accepted = true
+        do {
+            try await center.add(UNNotificationRequest(identifier: Self.lowBatteryNoticeId, content: content, trigger: nil))
+        } catch {
+            accepted = false
+            log("Battery: the low-battery warning couldn't be scheduled: \(error)")
+        }
+        if batteryWarning.finished(attempt, accepted: accepted) {
+            batteryWarned.insert(attempt.strap.uuidString)
+            log("Battery: \(attempt.level)%, below \(BatteryWarning.threshold)%; warned to charge the strap")
+        } else if batteryWarning.retryAfterGrant(for: attempt.strap) {
+            notificationsAllowed()
+        }
     }
 
     func downloadNow() { strap.requestHistory(reason: "Download now") }
@@ -744,8 +839,14 @@ final class AppModel: ObservableObject {
     func writeNow() {
         if strap.isBonded, !downloading { strap.requestHistory(reason: "Write to Apple Health now") } else { tick() }
     }
-    func choose(_ strap: FoundStrap) { self.strap.choose(strap.id) }
-    func forget() { strap.forget(); info = DeviceInfo(); battery = nil; lastHR = nil; clockOffset = nil }
+    func choose(_ strap: FoundStrap) {
+        if strap.id != self.strap.selectedId { batteryWarning.strapChanged() }
+        self.strap.choose(strap.id)
+    }
+    func forget() {
+        batteryWarning.strapChanged()
+        strap.forget(); info = DeviceInfo(); battery = nil; lastHR = nil; clockOffset = nil
+    }
 
     func connectHealth() async {
         await health.requestAccess()
@@ -1010,7 +1111,10 @@ extension AppModel {
     private func playDemo() {
         let now = Int(Date().timeIntervalSince1970)
         guard let store, let day = Demo.Day(now: now) else { return }
-        for event: StrapLink.Event in [.state(.connected), .pairing(.bonded), .info(Demo.info), .battery(76), .clockOffset(0)] {
+        let batteryScript = BatteryCheck.script
+        // With a battery script, its readings are the only ones: the demo's 76% would end a low episode.
+        for event: StrapLink.Event in [.state(.connected), .pairing(.bonded), .info(Demo.info), .clockOffset(0)]
+            + (batteryScript == nil ? [.battery(76, strap: Demo.strapId)] : []) {
             handle(event)
         }
         do {
@@ -1034,6 +1138,55 @@ extension AppModel {
         }
         handle(.historyStarted)
         handle(.historyFinished(ok: true, chunks: 3, records: 912))
+        if let batteryScript { playBatteryCheck(batteryScript) }
+    }
+
+    /// Plays BatteryCheck's steps through the strap-event handler, once the notification prompt has been answered.
+    private func playBatteryCheck(_ steps: [BatteryCheck.Step]) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            while await center.notificationSettings().authorizationStatus == .notDetermined {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            for step in steps {
+                log("Battery check: \(step)")
+                switch step {
+                case .level(let n): handle(.battery(n, strap: Demo.strapId))
+                case .otherStrap(let n): handle(.battery(n, strap: BatteryCheck.otherStrap))
+                case .reconnect:
+                    handle(.state(.disconnected))
+                    handle(.state(.connected))
+                case .download:
+                    handle(.historyStarted)
+                    handle(.historyFinished(ok: true, chunks: 1, records: 0))
+                case .stale: scheduleStaleNotice(after: 10)
+                case .report: await reportBatteryCheck()
+                }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+            if batteryCheckReport == nil { await reportBatteryCheck() }
+        }
+    }
+
+    private func reportBatteryCheck() async {
+        let center = UNUserNotificationCenter.current()
+        let auth: String
+        switch await center.notificationSettings().authorizationStatus {
+        case .authorized: auth = "authorized"
+        case .denied: auth = "denied"
+        case .notDetermined: auth = "notDetermined"
+        case .provisional: auth = "provisional"
+        case .ephemeral: auth = "ephemeral"
+        @unknown default: auth = "unknown"
+        }
+        let stale = await center.pendingNotificationRequests().first { $0.identifier == Self.staleNoticeId }
+        let scheduledAt = (stale?.content.userInfo["scheduledAt"] as? Double).map { String(format: "%.3f", $0) } ?? "none"
+        let delivered = await center.deliveredNotifications().contains { $0.request.identifier == Self.staleNoticeId }
+        let line = "battery=\(battery.map(String.init) ?? "none") presented=\(BatteryCheck.presented) "
+            + "warned=\(isWarned(Demo.strapId) ? "yes" : "no") auth=\(auth) staleScheduledAt=\(scheduledAt) "
+            + "staleDelivered=\(delivered ? "yes" : "no")"
+        log("Battery check: " + line)
+        batteryCheckReport = (batteryCheckReport.map { $0 + "\n" } ?? "") + "REPORT " + line
     }
 }
 #endif

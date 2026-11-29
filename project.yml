@@ -49,6 +49,8 @@ targets:
         # A fallback wake to flush the outbox into Apple Health.
         BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).flush]
         NSBluetoothAlwaysUsageDescription: Strap Sync connects to your WHOOP strap over Bluetooth to read its heart rate.
+        # App Store validation requires this key from any HealthKit app, even one that reads nothing.
+        NSHealthShareUsageDescription: Strap Sync saves your strap's heart rate and heart rate variability to Apple Health. It does not read your Health data.
         NSHealthUpdateUsageDescription: Strap Sync writes your strap's heart rate and heart rate variability to Apple Health.
         # Lets the Files app see the logs, and devicectl copy them off the phone.
         UIFileSharingEnabled: true
